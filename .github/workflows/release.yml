@@ -1,0 +1,114 @@
+name: Release
+
+# Runs when a version tag is pushed: checks, tests and builds the version, publishes it to rubygems.org, then creates
+# the GitHub release. Tags on a commit that is not on main, or whose version or changelog does not match, are refused
+# before anything is published. Only the jobs that publish hold the permissions to do so.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  build:
+    name: Build ${{ github.ref_name }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so that the check below can see whether the tag is on main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag points to a commit on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::${GITHUB_REF_NAME} points to $(git rev-parse --short HEAD), which is not on main. Tag the tested commit on main."
+            exit 1
+          fi
+
+      # The oldest supported version, as the release gate.
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        with:
+          ruby-version: '3.3'
+
+      - name: Check the version in lib/captchafox/version.rb and the changelog
+        run: .github/scripts/check-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md"
+
+      - name: Test
+        run: rake test
+
+      - name: Build
+        run: rake build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg
+          path: pkg/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
+  publish:
+    name: Publish ${{ github.ref_name }} to rubygems.org
+    needs: build
+    runs-on: ubuntu-24.04
+    # The environment the trusted publisher on rubygems.org names.
+    environment: rubygems
+    permissions:
+      # Trusted publishing to rubygems.org.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg
+          path: pkg/
+
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        with:
+          ruby-version: '3.3'
+
+      - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          # The rubygems.org account that owns the gem; the first version is pushed through its pending trusted
+          # publisher, which needs it.
+          owner: '257261'
+
+      - name: Push the gem
+        run: gem push "pkg/captchafox-${GITHUB_REF_NAME#v}.gem"
+
+  github-release:
+    name: Create the GitHub release ${{ github.ref_name }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      # Creates the GitHub release.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg
+          path: pkg/
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" \
+            "pkg/captchafox-${version}.gem" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "CaptchaFox for Ruby ${version}" \
+            --notes-file notes.md
