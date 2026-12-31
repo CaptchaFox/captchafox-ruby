@@ -80,6 +80,7 @@ module CaptchaFox
     end
 
     def exchange(request)
+      status = nil
       options = {
         use_ssl: @endpoint.scheme == "https",
         # Net::HTTP of Ruby 3.3 and 3.4 bounds the connect with a Timeout of its own, which can fire after the
@@ -95,19 +96,19 @@ module CaptchaFox
       Timeout.timeout(@timeout) do
         # nil: no proxy from the environment.
         Net::HTTP.start(@endpoint.hostname, @endpoint.port, nil, options) do |http|
-          http.request(request)
+          http.request(request) { |response| status = response.code }
         end
       end
     rescue Timeout::Error
+      expect_ok(status)
       raise_unavailable("siteverify did not answer within #{@timeout} seconds")
     rescue StandardError => e
+      expect_ok(status)
       raise_unavailable("siteverify could not be reached or gave no valid HTTP answer (#{e.class})")
     end
 
     def evaluate(response)
-      unless response.code == "200"
-        raise_unavailable("siteverify answered with HTTP status #{response.code}")
-      end
+      expect_ok(response.code)
 
       body = response.body.to_s.dup.force_encoding(Encoding::UTF_8)
       unless body.valid_encoding?
@@ -143,10 +144,18 @@ module CaptchaFox
       end
     end
 
+    # Also asked when the body fails to arrive, so that the error gives the status whatever becomes of the body. The
+    # status is nil when none arrived.
+    def expect_ok(status)
+      unless status.nil? || status == "200"
+        raise_unavailable("siteverify answered with HTTP status #{status}", http_status: status.to_i)
+      end
+    end
+
     # The error keeps no cause: causes are raised in frames of Net::HTTP, Timeout and json, whose local variables,
     # which error trackers record, can hold the request with the secret key.
-    def raise_unavailable(message)
-      raise VerificationUnavailableError, message, cause: nil
+    def raise_unavailable(message, http_status: nil)
+      raise VerificationUnavailableError.new(message, http_status: http_status), cause: nil
     end
 
     # json accepts comments, and json 2.11 and 2.12 keep the last of repeated member names, such as "success" twice,

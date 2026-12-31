@@ -48,4 +48,12 @@ class PublicInterfaceTest < Minitest::Test
     assert_equal "rejected: timeout-or-duplicate", describe(rejected)
     assert_equal rejected, CaptchaFox::Verification::Rejected.new(error_codes: ["timeout-or-duplicate"])
   end
+
+  def test_the_error_can_be_built_for_the_integrators_own_tests
+    unavailable = CaptchaFox::VerificationUnavailableError.new("rate limit", http_status: 429)
+
+    assert_equal "rate limit", unavailable.message
+    assert_equal 429, unavailable.http_status
+    assert_nil CaptchaFox::VerificationUnavailableError.new("outage").http_status
+  end
 end
