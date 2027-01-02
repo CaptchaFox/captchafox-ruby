@@ -249,6 +249,47 @@ class ClientTest < Minitest::Test
     server.close
   end
 
+  def test_the_error_gives_the_http_status_of_an_answer_other_than_200
+    [302, 429, 503].each do |status|
+      server = LocalSiteverify.answering(status, '{"success":true}')
+      assert_equal status, raised { client_of(server).verify("token") }.error.http_status
+    ensure
+      server.close
+    end
+  end
+
+  def test_the_error_gives_the_http_status_whatever_becomes_of_the_body
+    {
+      "a body cut off" => "Content-Length: 40\r\n\r\n{}",
+      "a chunk cut off" => "Transfer-Encoding: chunked\r\n\r\nff\r\n{}",
+      "a body that is no gzip" => "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}"
+    }.each do |name, rest|
+      server = LocalSiteverify.raw("HTTP/1.1 429 Too Many Requests\r\n#{rest}")
+      unavailable = raised { client_of(server).verify("token") }
+      assert_equal 429, unavailable.error.http_status, name
+      assert_nil unavailable.error.cause
+      refute_includes unavailable.exposed, SECRET
+    ensure
+      server.close
+    end
+
+    server = LocalSiteverify.stalling(429, "{")
+    assert_equal 429, raised { client_of(server, timeout: 1).verify("token") }.error.http_status
+  ensure
+    server.close
+  end
+
+  def test_the_error_gives_no_http_status_without_such_an_answer
+    server = LocalSiteverify.answering(200, "{}")
+    assert_nil raised { client_of(server).verify("token") }.error.http_status
+
+    client = client_of(server)
+    client.instance_variable_set(:@endpoint, URI(LocalSiteverify.refusing_endpoint))
+    assert_nil raised { client.verify("token") }.error.http_status
+  ensure
+    server.close
+  end
+
   private
 
   def monotonic
